@@ -99,7 +99,7 @@ jobs:
       - id: tree
         # A lookup that fails must never fail the run: the tests then simply run.
         continue-on-error: true
-        uses: thalovant/.github/actions/tested-tree@main
+        uses: thalovant/.github/actions/tested-tree@25df5bbf3d5529468e202049143a50a09ebf995a # main
         with:
           mode: check
 
@@ -118,12 +118,12 @@ jobs:
       - name: Remember the tree this pull request run tests
         if: github.event_name == 'pull_request'
         continue-on-error: true
-        uses: thalovant/.github/actions/tested-tree@main
+        uses: thalovant/.github/actions/tested-tree@25df5bbf3d5529468e202049143a50a09ebf995a # main
         with:
           mode: record
       - name: Is this a prose-only change?
         id: scope
-        uses: thalovant/.github/actions/ci-scope@main
+        uses: thalovant/.github/actions/ci-scope@25df5bbf3d5529468e202049143a50a09ebf995a # main
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         id: python
         with:
@@ -179,7 +179,7 @@ jobs:
           fetch-depth: 2
       - name: Is this a prose-only change?
         id: scope
-        uses: thalovant/.github/actions/ci-scope@main
+        uses: thalovant/.github/actions/ci-scope@25df5bbf3d5529468e202049143a50a09ebf995a # main
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         id: python
         if: steps.scope.outputs.run_tests == 'true'
@@ -227,7 +227,7 @@ jobs:
           fetch-depth: 2
       - name: Is this a prose-only change?
         id: scope
-        uses: thalovant/.github/actions/ci-scope@main
+        uses: thalovant/.github/actions/ci-scope@25df5bbf3d5529468e202049143a50a09ebf995a # main
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         id: python
         if: steps.scope.outputs.run_tests == 'true'

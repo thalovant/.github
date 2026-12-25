@@ -35,7 +35,7 @@ concurrency:
 
 jobs:
   ci:
-    uses: thalovant/.github/.github/workflows/skill-ci.yml@main
+    uses: thalovant/.github/.github/workflows/skill-ci.yml@<commit> # main
     with:
       python-versions: '["3.11", "3.12", "3.14"]'
       install: "-e '.[test]'"
@@ -77,7 +77,7 @@ jobs:
     steps:
       - id: tree
         continue-on-error: true
-        uses: thalovant/.github/actions/tested-tree@main
+        uses: thalovant/.github/actions/tested-tree@25df5bbf3d5529468e202049143a50a09ebf995a # main
         with: { mode: check }
 
   test:
@@ -89,7 +89,7 @@ jobs:
       - uses: actions/checkout@<commit> # pin by commit
       - if: github.event_name == 'pull_request'
         continue-on-error: true
-        uses: thalovant/.github/actions/tested-tree@main
+        uses: thalovant/.github/actions/tested-tree@25df5bbf3d5529468e202049143a50a09ebf995a # main
         with: { mode: record }
       # ... the tests
 ```
@@ -107,7 +107,9 @@ running on the push: only the tests are skipped.
 - `permissions` at the top, starting from `contents: read`.
 - `push` limited to `main` (and tags) when `pull_request` is also a trigger;
   otherwise every push to a branch with a pull request builds twice.
-- Actions pinned by commit, with the version in a comment.
+- Actions pinned by full commit, with the version in a comment, and on the
+  approved list of action pins. This includes the shared files of this
+  repository.
 - Values that come from outside (a pull request title, a branch name, an
   input) passed through `env:`, never written into a `run:` script.
 
@@ -120,8 +122,26 @@ running on the push: only the tests are skipped.
 
 ## Changing a shared workflow
 
-This repository is public, and every caller follows `main`: a merge here
-changes the checks of every repository that calls it, at once. Shared files
-hold no secret, no private repository name and no internal address. Try a
-change from one repository first by pointing its `uses:` at your branch, then
-open the pull request here.
+This repository is public. Shared files hold no secret, no private repository
+name and no internal address.
+
+Every caller names a shared file by commit, like any other action:
+
+```yaml
+uses: thalovant/.github/.github/workflows/skill-ci.yml@<commit> # main
+```
+
+`<commit>` is the full 40-character commit of `main` here, and `# main` is the
+comment the supply-chain check expects for it. A branch name such as `@main`
+is refused by that check. So a merge here changes nothing by itself:
+
+1. Try the change from one repository, with its `uses:` pointed at the commit
+   of your branch, then open the pull request here.
+2. After the merge, add the new commit of `main` to the approved list of
+   action pins.
+3. Move the callers to that commit. The checks of a repository change only
+   when its own `uses:` line does.
+
+The shared workflow names the two shared actions the same way, so changing an
+action takes two merges: first the action, then the workflow line that points
+at it. This repository has no Dependabot file; pins are moved by hand.
