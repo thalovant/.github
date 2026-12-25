@@ -1,0 +1,49 @@
+# Is this change prose only?
+#
+# A change that touches nothing but README.md, REFERENCE.md, CHANGELOG.md or
+# Markdown under docs/ cannot break a test. `run_tests` is then 'false' and
+# the calling job skips its installs and test steps; the job itself still
+# runs and reports, so a required check never stays pending.
+#
+# Unknown events, missing history and any path outside the list give
+# `run_tests: true`. The repository must be checked out with `fetch-depth: 2`
+# (or deeper) before this step.
+name: CI scope
+description: Tell a job whether a change is prose only, so it can skip installs and tests.
+
+inputs:
+  prose:
+    description: Extended regular expression matching the paths that never need tests
+    required: false
+    default: '^(README\.md|REFERENCE\.md|CHANGELOG\.md|docs/.*\.md)$'
+
+outputs:
+  run_tests:
+    description: "'false' only when every changed path is prose"
+    value: ${{ steps.scope.outputs.run_tests }}
+
+runs:
+  using: composite
+  steps:
+    - id: scope
+      shell: bash
+      env:
+        BEFORE: ${{ github.event.before }}
+        PROSE: ${{ inputs.prose }}
+      run: |
+        set -uo pipefail
+        run_tests=true
+        base=""
+        case "${GITHUB_EVENT_NAME}" in
+          # The checkout is GitHub's trial merge; its first parent is the base branch.
+          pull_request) base="HEAD^1" ;;
+          push) base="${BEFORE:-}" ;;
+        esac
+        if [ -n "${base}" ] && ! [[ "${base}" =~ ^0+$ ]] \
+          && paths=$(git diff --name-only --no-renames "${base}" HEAD -- 2>/dev/null) && [ -n "${paths}" ]; then
+          if ! grep -qvE "${PROSE}" <<<"${paths}"; then
+            run_tests=false
+          fi
+        fi
+        echo "run_tests=${run_tests}" >> "${GITHUB_OUTPUT}"
+        if [ "${run_tests}" = true ]; then echo "Full checks"; else echo "Prose-only change: installs and tests are skipped"; fi
