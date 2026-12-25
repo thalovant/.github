@@ -8,8 +8,8 @@
 
 # Thalovant on GitHub
 
-This repository contains Thalovant's public organization profile and default
-community files.
+This repository contains Thalovant's public organization profile, default
+community files and the CI that our repositories share.
 
 | File | Purpose |
 | --- | --- |
@@ -19,6 +19,7 @@ community files.
 | [`SECURITY.md`](SECURITY.md) | How to report suspected vulnerabilities privately |
 | [Issue forms](.github/ISSUE_TEMPLATE/) | Bug reports, feature requests and help destinations |
 | [Pull request template](.github/PULL_REQUEST_TEMPLATE.md) | What changed, why it helps and how it was checked |
+| [Shared CI](docs/ci.md) | Workflows and actions that Thalovant repositories call instead of copying |
 
 GitHub uses these community files for public Thalovant repositories that do not
 provide their own. Follow a repository's own instructions when present.

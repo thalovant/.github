@@ -1,0 +1,59 @@
+# Checks the shared workflows and actions in this repository before they
+# reach every repository that calls them.
+name: Lint
+
+on:
+  pull_request:
+    paths: [".github/workflows/**", "actions/**"]
+  push:
+    branches: [main]
+    paths: [".github/workflows/**", "actions/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The release archive is checked against the digest published with it.
+      - name: Install actionlint
+        env:
+          VERSION: 1.7.12
+        run: |
+          set -euo pipefail
+          base="https://github.com/rhysd/actionlint/releases/download/v${VERSION}"
+          curl -fsSL -o "${RUNNER_TEMP}/actionlint.tar.gz" "${base}/actionlint_${VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "${RUNNER_TEMP}/checksums.txt" "${base}/actionlint_${VERSION}_checksums.txt"
+          (cd "${RUNNER_TEMP}" && grep " actionlint_${VERSION}_linux_amd64.tar.gz\$" checksums.txt | sed "s/actionlint_${VERSION}_linux_amd64.tar.gz/actionlint.tar.gz/" | sha256sum -c -)
+          tar -xzf "${RUNNER_TEMP}/actionlint.tar.gz" -C "${RUNNER_TEMP}" actionlint
+      - name: Lint the workflows
+        run: '"${RUNNER_TEMP}/actionlint" -color'
+      - name: Lint the shell of the shared actions
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, subprocess, sys, tempfile, yaml
+          failed = False
+          for path in sorted(pathlib.Path("actions").glob("*/action.yml")):
+              for index, step in enumerate(yaml.safe_load(path.read_text())["runs"]["steps"]):
+                  if "run" not in step:
+                      continue
+                  with tempfile.NamedTemporaryFile("w", suffix=".sh") as script:
+                      script.write("#!/usr/bin/env bash\n" + step["run"])
+                      script.flush()
+                      result = subprocess.run(["shellcheck", "-s", "bash", script.name], capture_output=True, text=True)
+                  print(f"{path} step {index}: {'ok' if result.returncode == 0 else 'FAILED'}")
+                  if result.returncode:
+                      print(result.stdout)
+                      failed = True
+          sys.exit(1 if failed else 0)
+          PY

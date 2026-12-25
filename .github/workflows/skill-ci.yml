@@ -1,0 +1,253 @@
+# The checks every Thalovant skill runs, kept in one place.
+#
+# A skill repository calls this from a short workflow of its own
+# (docs/ci.md has the file to copy) and passes what differs from one skill to
+# the next: the Python versions, what to install and the test command.
+#
+#   checks    One job: lint, the skill's own contracts and its sentences
+#             against the fleet (thalovant-skillkit), then the sdist and wheel.
+#   test      The skill's test suite, once per Python version.
+#   runtime   Optional second suite with its own install (a lifecycle or
+#             end-to-end test that needs other packages than the unit tests).
+#
+# What it does to keep runs short and cheap:
+#   - a push that lands a pull request whose run already passed on exactly the
+#     same files skips everything (actions/tested-tree);
+#   - a change that touches only README.md, REFERENCE.md, CHANGELOG.md or
+#     docs/*.md skips the installs and tests, and still builds the package,
+#     because the README ships in it;
+#   - downloads are cached per Python version and dependency files.
+#
+# The caller sets the triggers and cancels superseded runs (concurrency).
+# It grants: contents: read, actions: read, pull-requests: read. Nothing here
+# reads a secret or writes to the repository.
+name: Skill CI
+
+on:
+  workflow_call:
+    inputs:
+      python-versions:
+        description: JSON list of the Python versions the test suite runs on
+        type: string
+        default: '["3.11", "3.12", "3.14"]'
+      python:
+        description: Python version for lint, intents and packaging
+        type: string
+        default: "3.12"
+      install:
+        description: Arguments of `uv pip install` for the test suite
+        type: string
+        default: "-e '.[test]'"
+      test-command:
+        description: Command that runs the test suite, inside the virtual environment
+        type: string
+        default: "python -m pytest -q"
+      lint-command:
+        description: Lint command (ruff is installed); empty skips it
+        type: string
+        default: "ruff check --select E9,F63,F7,F82 ."
+      skillkit:
+        description: Requirement for thalovant-skillkit used by the intent and package checks
+        type: string
+        default: "thalovant-skillkit"
+      intents:
+        description: Check the skill's contracts and its sentences against the fleet
+        type: boolean
+        default: true
+      artifacts:
+        description: Build the sdist and wheel and check their contents
+        type: boolean
+        default: true
+      runtime-python-versions:
+        description: JSON list of Python versions for the runtime suite; empty list skips it
+        type: string
+        default: "[]"
+      runtime-install:
+        description: Arguments of `pip install` for the runtime suite
+        type: string
+        default: ""
+      runtime-command:
+        description: Command that runs the runtime suite
+        type: string
+        default: ""
+      timeout-minutes:
+        description: Limit of each test job, in minutes
+        type: number
+        default: 20
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Only on a push: did the merged pull request already pass on these files?
+  gate:
+    name: already tested?
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      tested: ${{ steps.tree.outputs.tested }}
+    steps:
+      - id: tree
+        # A lookup that fails must never fail the run: the tests then simply run.
+        continue-on-error: true
+        uses: thalovant/.github/actions/tested-tree@main
+        with:
+          mode: check
+
+  checks:
+    name: lint, intents, package
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.tested != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Reads the checkout and runs installed code; never pushes.
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Remember the tree this pull request run tests
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: thalovant/.github/actions/tested-tree@main
+        with:
+          mode: record
+      - name: Is this a prose-only change?
+        id: scope
+        uses: thalovant/.github/actions/ci-scope@main
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        id: python
+        with:
+          python-version: ${{ inputs.python }}
+      - name: Cache dependency downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/uv
+          key: skill-checks-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'setup.py', 'setup.cfg', '**/requirements*.txt', 'uv.lock', '.github/workflows/*.yml') }}
+      - name: Install the tools
+        env:
+          SKILLKIT: ${{ inputs.skillkit }}
+        run: python -m pip install ruff build "${SKILLKIT}"
+      - name: Lint
+        if: inputs.lint-command != '' && steps.scope.outputs.run_tests == 'true'
+        env:
+          LINT_COMMAND: ${{ inputs.lint-command }}
+        run: eval "${LINT_COMMAND}"
+      # This skill's own contracts (locales, placeholders), then its sentences
+      # against the rest of the fleet: every skill's intents train one
+      # classifier per language, so a sentence must not already be another
+      # skill's. The fleet index is public; no token is needed.
+      - name: Skill contracts
+        if: inputs.intents && steps.scope.outputs.run_tests == 'true'
+        run: thalovant-skillkit check --no-fleet
+      - name: Sentences against the fleet
+        if: inputs.intents && steps.scope.outputs.run_tests == 'true'
+        run: thalovant-skillkit check --fleet-only
+      # Rebuilt from the sdist: a direct wheel build can hide missing inputs.
+      - name: Build the sdist and wheel
+        if: inputs.artifacts
+        run: python -m build
+      - name: Check the package contents
+        if: inputs.artifacts
+        run: thalovant-skillkit check-artifacts --wheel dist/*.whl --sdist dist/*.tar.gz
+
+  test:
+    name: test (py${{ matrix.python-version }})
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.tested != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(inputs.python-versions) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Is this a prose-only change?
+        id: scope
+        uses: thalovant/.github/actions/ci-scope@main
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        id: python
+        if: steps.scope.outputs.run_tests == 'true'
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Cache dependency downloads
+        if: steps.scope.outputs.run_tests == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/uv
+          key: skill-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'setup.py', 'setup.cfg', '**/requirements*.txt', '.github/ci/*.txt', 'uv.lock', '.github/workflows/*.yml') }}
+      - name: Install
+        if: steps.scope.outputs.run_tests == 'true'
+        env:
+          INSTALL: ${{ inputs.install }}
+        run: |
+          python -m pip install --upgrade uv
+          uv venv --python "$(command -v python)" .venv
+          eval "uv pip install --python .venv/bin/python ${INSTALL}"
+      - name: Test
+        if: steps.scope.outputs.run_tests == 'true'
+        env:
+          TEST_COMMAND: ${{ inputs.test-command }}
+        run: |
+          # The suite runs inside the virtual environment, as `pytest` or `python -m pytest`.
+          export VIRTUAL_ENV="${PWD}/.venv" PATH="${PWD}/.venv/bin:${PATH}"
+          eval "${TEST_COMMAND}"
+
+  runtime:
+    name: runtime (py${{ matrix.python-version }})
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.tested != 'true' && inputs.runtime-python-versions != '[]' && inputs.runtime-command != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(inputs.runtime-python-versions) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Is this a prose-only change?
+        id: scope
+        uses: thalovant/.github/actions/ci-scope@main
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        id: python
+        if: steps.scope.outputs.run_tests == 'true'
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Cache dependency downloads
+        if: steps.scope.outputs.run_tests == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/uv
+          key: skill-runtime-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'setup.py', 'setup.cfg', '**/requirements*.txt', '.github/ci/*.txt', 'uv.lock', '.github/workflows/*.yml') }}
+      - name: Install
+        if: steps.scope.outputs.run_tests == 'true'
+        env:
+          INSTALL: ${{ inputs.runtime-install }}
+        run: eval "python -m pip install ${INSTALL}"
+      - name: Test
+        if: steps.scope.outputs.run_tests == 'true'
+        env:
+          TEST_COMMAND: ${{ inputs.runtime-command }}
+        run: eval "${TEST_COMMAND}"
