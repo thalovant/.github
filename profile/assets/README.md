@@ -5,6 +5,11 @@ and amber star with its supplied geometry and outlined wordmark.
 
 - `thalovant-logo-light.png`: the standard horizontal lockup for light surfaces.
 - `thalovant-logo-dark.png`: the inverse horizontal lockup for dark surfaces.
+- `thalovant-banner-light.png` and `thalovant-banner-dark.png`: the organization
+  profile header, 1616 by 504 pixels: the horizontal lockup, the tagline and a
+  maple leaf. The tagline is the headline of [thalovant.com](https://thalovant.com/);
+  when that headline changes, change both banners and the alt text in
+  [`profile/README.md`](../README.md).
 - `thalovant-mark-light.png`: the full mark for light surfaces, above 48 pixels.
 - `thalovant-mark-dark.png`: the full mark for dark surfaces, above 48 pixels.
 - `favicon.ico`: the supplied light-surface artwork at native 16, 32 and 48 pixel sizes, with transparent square padding.

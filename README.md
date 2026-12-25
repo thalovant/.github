@@ -26,10 +26,12 @@ provide their own. Follow a repository's own instructions when present.
 
 ## Find Thalovant
 
-- [Website](https://thalovant.com/) — product overview and ways to get started.
+- [Website](https://thalovant.com/) — product tour, public hubs and pricing.
 - [Documentation](https://docs.thalovant.com/) — setup, developer guides and support.
-- [YouTube](https://www.youtube.com/@thalovant) — the OpenVoiceOS, HiveMind and Home Assistant video archive.
+- [Journal](https://journal.thalovant.com/) — stories and interactive demos from the people building Thalovant.
+- [YouTube](https://www.youtube.com/@thalovant) — the Mark II with Daily Desk, and our earlier voice assistant and home automation demos.
 - [Discord](https://discord.gg/ZRVMARguxC) — community questions and discussion.
+- [Service status](https://status.thalovant.com/) — live status of the Thalovant services.
 
 For a suspected vulnerability, email
 [hello@thalovant.com](mailto:hello@thalovant.com) privately and follow
