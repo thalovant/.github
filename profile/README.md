@@ -49,7 +49,7 @@ an AI agent: the same hub answers each of them. Built in Montréal.
 | --- | --- |
 | Browser or TV | [Assistant](https://assistant.thalovant.com/): connect your hub, then talk or type |
 | Shared screen | [Board](https://board.thalovant.com/): the cards a hub's skills send, on a web page |
-| iPhone and Android | The Thalovant app, on the [App Store](https://apps.apple.com/app/thalovant/id6819101465) and [Google Play](https://play.google.com/store/apps/details?id=com.thalovant.voice) |
+| iPhone and Android | The Thalovant app, on [Google Play](https://play.google.com/store/apps/details?id=com.thalovant.voice) and the App Store; both are linked from [thalovant.com](https://thalovant.com/) |
 | macOS, Windows and Linux | [Thalovant Voice](https://docs.thalovant.com/manage/install-thalovant-voice/); the installers are in [thalovant-downloads](https://github.com/thalovant/thalovant-downloads) |
 | Terminal | [Thalovant Terminal](https://docs.thalovant.com/developers/terminal/): type `thalo` to ask by keyboard or voice, or use the answer in a script |
 | Home Assistant | [Setup guide](https://docs.thalovant.com/manage/home-assistant/) · [ha-thalovant](https://github.com/thalovant/ha-thalovant), installed through HACS |
