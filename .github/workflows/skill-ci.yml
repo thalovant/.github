@@ -163,7 +163,7 @@ jobs:
         run: thalovant-skillkit check-artifacts --wheel dist/*.whl --sdist dist/*.tar.gz
 
   test:
-    name: test (py${{ matrix.python-version }})
+    name: test
     needs: gate
     if: ${{ !cancelled() && needs.gate.outputs.tested != 'true' }}
     runs-on: ubuntu-latest
@@ -211,7 +211,7 @@ jobs:
           eval "${TEST_COMMAND}"
 
   runtime:
-    name: runtime (py${{ matrix.python-version }})
+    name: runtime
     needs: gate
     if: ${{ !cancelled() && needs.gate.outputs.tested != 'true' && inputs.runtime-python-versions != '[]' && inputs.runtime-command != '' }}
     runs-on: ubuntu-latest
