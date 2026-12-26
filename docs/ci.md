@@ -9,6 +9,7 @@ is its own: its build, its release, its deployment.
 | [`skill-ci.yml`](../.github/workflows/skill-ci.yml) | Lint, intent and package checks, and the test suite of a skill | Skill repositories |
 | [`actions/tested-tree`](../actions/tested-tree/action.yml) | Lets a push run skip tests its pull request already passed on the same files | Any repository |
 | [`actions/ci-scope`](../actions/ci-scope/action.yml) | Tells a job that a change is prose only, so it skips installs and tests | Any repository |
+| [`actions/secret-check`](../actions/secret-check/action.yml) | Fails a pull request whose commits contain a credential, before the merge | Any repository |
 
 ## A skill repository
 
@@ -97,6 +98,40 @@ jobs:
 Leave the marker from one job only, and only in a run that tests everything it
 would test on `main`. A job that publishes (an image, a package) keeps
 running on the push: only the tests are skipped.
+
+## Catching a secret before the merge
+
+GitHub blocks a pushed credential in public repositories. In private ones
+that is a paid feature, so the pull request does the check itself, as one
+step of a job it runs anyway:
+
+```yaml
+      - uses: actions/checkout@<commit> # v7
+        with:
+          persist-credentials: false
+      - uses: thalovant/.github/actions/secret-check@<commit> # main
+```
+
+- **What it reads.** Each commit the pull request adds, one by one, and what a
+  merge commit adds by itself (a conflict resolved by hand). A secret added in
+  one commit and removed in the next is still found: both commits stay
+  readable after a squash merge. What `main` already had is not read again.
+  The default shallow checkout is enough; the step fetches the rest of the
+  history.
+- **What it says.** The rule, the file and the commit. The value is never
+  printed (`gitleaks --redact`).
+- **What to do on a finding.** Treat the credential as leaked: replace it
+  where it is used, then remove it from the branch. For a made-up value, add
+  `# gitleaks:allow` to its line, or its fingerprint to `.gitleaksignore`.
+- **Rules.** gitleaks' own by default, also when the repository holds a
+  `.gitleaks.toml`; `config:` names a file to use instead. The scan fails, and never passes, when it could not
+  be made: gitleaks alone answers "no leaks found" when git fails.
+- **Other events.** On a push the step only installs gitleaks and gives its
+  path (`outputs.gitleaks`), so a workflow that scans in its own way uses the
+  same version and checksum.
+
+`actions/secret-check/test.sh` proves these answers on throwaway
+repositories; the Lint workflow here runs it.
 
 ## What every workflow should have
 

@@ -1,0 +1,88 @@
+# Look for credentials in a pull request's own commits, before the merge.
+#
+# GitHub's push protection does this for public repositories; for private
+# ones it is paid per committer. This step gives the same answer at the pull
+# request, in a job the repository runs anyway: it installs gitleaks (the
+# released binary, checked against the checksum below) and reads each commit
+# the pull request adds (scan.sh). A finding fails the job and names the
+# rule, the file and the commit; the value is never printed.
+#
+# On any other event the step only installs gitleaks and gives its path, so a
+# workflow that scans in its own way uses the same version.
+#
+# The repository must be checked out first; the default shallow checkout is
+# enough. Permission the calling job needs: `contents: read`.
+name: Secret check
+description: Scan the commits of a pull request for credentials with gitleaks, before they are merged.
+
+inputs:
+  path:
+    description: Where the repository is checked out
+    required: false
+    default: "."
+  config:
+    description: A gitleaks configuration file, as an absolute path or relative to the workspace. Empty means gitleaks' own rules.
+    required: false
+    default: ""
+  token:
+    description: Token used to fetch the pull request's commits
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  gitleaks:
+    description: Path of the installed gitleaks binary
+    value: ${{ steps.install.outputs.gitleaks }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install gitleaks
+      id: install
+      shell: bash
+      env:
+        GITLEAKS_VERSION: 8.30.1
+        GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+      run: |
+        set -euo pipefail
+        directory="${RUNNER_TEMP}/gitleaks-${GITLEAKS_VERSION}"
+        if [ ! -x "${directory}/gitleaks" ]; then
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --retry 3 -o "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          echo "${GITLEAKS_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check
+          mkdir -p "${directory}"
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${directory}" gitleaks
+        fi
+        "${directory}/gitleaks" version
+        echo "gitleaks=${directory}/gitleaks" >> "${GITHUB_OUTPUT}"
+
+    - name: Scan the pull request's commits
+      if: github.event_name == 'pull_request'
+      shell: bash
+      env:
+        GITLEAKS: ${{ steps.install.outputs.gitleaks }}
+        REPOSITORY_PATH: ${{ inputs.path }}
+        CONFIG: ${{ inputs.config }}
+        TOKEN: ${{ inputs.token }}
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        set -euo pipefail
+        config=""
+        if [ -n "${CONFIG}" ]; then
+          config="$(realpath "${CONFIG}")"
+        fi
+        # The token goes to git through the environment, for this step only:
+        # it is neither written to the checkout nor shown in a command line.
+        # A checkout that kept its own credential already has the header, and
+        # GitHub refuses two.
+        if ! git -C "${REPOSITORY_PATH}" config --get-all "http.https://github.com/.extraheader" >/dev/null; then
+          basic="$(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)"
+          echo "::add-mask::${basic}"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${basic}"
+        fi
+        export GIT_TERMINAL_PROMPT=0
+        bash "${GITHUB_ACTION_PATH}/scan.sh" "${REPOSITORY_PATH}" "${BASE_REF}" "${HEAD_SHA}" "${GITLEAKS}" "${config}"
