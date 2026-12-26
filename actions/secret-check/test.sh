@@ -41,47 +41,95 @@ for number in 1 2; do
 done
 clean="$(git -C "$work/source" rev-parse HEAD)"
 
-# main moves on after both branches started.
+# main moves on after the branches started.
 git -C "$work/source" switch --quiet main
 echo "later" >>"$work/source/notes.txt"
 git -C "$work/source" add notes.txt
 commit -m "main 4"
 git -C "$work/source" config uploadpack.allowAnySHA1InWant true
 
+merge_main() {
+  git -C "$work/source" -c user.name=test -c user.email=test@example.invalid \
+    merge --quiet --no-edit main
+}
+
+# The leaky branch again, with main merged into it afterwards.
+git -C "$work/source" switch --quiet -c leaky-merged "$leaky"
+merge_main
+leaky_merged="$(git -C "$work/source" rev-parse HEAD)"
+
+# The clean branch with main merged into it.
+git -C "$work/source" switch --quiet -c clean-merged "$clean"
+merge_main
+clean_merged="$(git -C "$work/source" rev-parse HEAD)"
+
+# A branch whose token exists only in the merge commit that resolves a conflict.
+git -C "$work/source" switch --quiet -c conflict main~1
+echo "ours" >>"$work/source/notes.txt"
+git -C "$work/source" add notes.txt
+commit -m "ours"
+merge_main >/dev/null 2>&1 || true
+printf 'line 1\nline 2\nline 3\nlater\ntoken = "%s"\n' "$made_up" >"$work/source/notes.txt"
+git -C "$work/source" add notes.txt
+commit -m "merge main, resolved by hand"
+conflict="$(git -C "$work/source" rev-parse HEAD)"
+
+# A token already on main, brought in by a merge: not this pull request's.
+git -C "$work/source" switch --quiet main
+printf 'token = "%s"\n' "$made_up" >"$work/source/old.ini"
+git -C "$work/source" add old.ini
+commit -m "main 5"
+git -C "$work/source" switch --quiet -c inherits "$clean"
+merge_main
+inherits="$(git -C "$work/source" rev-parse HEAD)"
+
+# The leaky branch with a gitleaks file that names one unrelated rule only.
+git -C "$work/source" switch --quiet -c own-rules "$leaky"
+printf '[[rules]]\nid = "other"\nregex = "nothing-like-this"\n' >"$work/source/.gitleaks.toml"
+git -C "$work/source" add .gitleaks.toml
+commit -m "own rules"
+own_rules="$(git -C "$work/source" rev-parse HEAD)"
+git -C "$work/source" switch --quiet main
+
+found="a credential was found"
+none="commit(s) scanned, nothing found"
 failed=0
+# expect <name> <exit status> <message> <head> <depth> [<config>]
 expect() {
-  local name="$1" wanted="$2" checkout="$3" head="$4" depth="$5" status=0
-  if [ "$depth" = "full" ]; then
-    git clone --quiet --no-tags "file://$work/source" "$work/$checkout"
-  else
-    git clone --quiet --no-tags --depth "$depth" "file://$work/source" "$work/$checkout"
+  local name="$1" wanted="$2" message="$3" head="$4" depth="$5" config="${6:-}" status=0 checkout
+  local arguments=(--quiet --no-tags)
+  if [ "$depth" != "full" ]; then
+    arguments+=(--depth "$depth")
   fi
-  bash "$here/scan.sh" "$work/$checkout" main "$head" "$gitleaks" >"$work/output.txt" 2>&1 || status=$?
-  if [ "$status" = "$wanted" ] && ! grep -q -F "$made_up" "$work/output.txt"; then
+  checkout="$(mktemp -d "$work/checkout.XXXXXX")"
+  git clone "${arguments[@]}" "file://$work/source" "$checkout"
+  # As actions/checkout leaves it: the files of the pull request.
+  if git -C "$checkout" fetch --quiet --no-tags --depth 1 origin "$head" 2>/dev/null; then
+    git -C "$checkout" checkout --quiet --detach FETCH_HEAD
+  fi
+  bash "$here/scan.sh" "$checkout" main "$head" "$gitleaks" "$config" >"$work/output.txt" 2>&1 || status=$?
+  if [ "$status" = "$wanted" ] && grep -q -F "$message" "$work/output.txt" &&
+    ! grep -q -F "$made_up" "$work/output.txt"; then
     echo "ok      $name"
   else
-    echo "FAILED  $name: status $status, wanted $wanted"
+    echo "FAILED  $name: status $status, wanted $wanted with \"$message\""
     sed "s/$made_up/<the made-up token was printed>/" "$work/output.txt"
     failed=1
   fi
 }
 
-expect "a token added then removed is found (shallow checkout)" 1 leaky-shallow "$leaky" 1
-expect "a token added then removed is found (full checkout)" 1 leaky-full "$leaky" full
-expect "ordinary commits pass (shallow checkout)" 0 clean-shallow "$clean" 1
-expect "ordinary commits pass (full checkout)" 0 clean-full "$clean" full
-expect "a commit that does not exist fails, it does not pass" 1 missing 0123456789012345678901234567890123456789 1
+printf 'this is not = [ toml\n' >"$work/broken.toml"
 
-# Only the pull request's commits are read: two for the clean branch, not the
-# whole repository.
-git clone --quiet --no-tags --depth 1 "file://$work/source" "$work/count"
-bash "$here/scan.sh" "$work/count" main "$clean" "$gitleaks" >"$work/output.txt" 2>&1 || true
-if grep -q "Secret check: 2 commit(s) scanned" "$work/output.txt"; then
-  echo "ok      only the two commits of the branch are read"
-else
-  echo "FAILED  only the two commits of the branch are read"
-  cat "$work/output.txt"
-  failed=1
-fi
+for depth in 1 full; do
+  expect "a token added then removed is found ($depth)" 1 "$found" "$leaky" "$depth"
+  expect "it is still found after main is merged into the branch ($depth)" 1 "$found" "$leaky_merged" "$depth"
+  expect "a token written while resolving a conflict is found ($depth)" 1 "$found" "$conflict" "$depth"
+  expect "ordinary commits pass, and only the two are read ($depth)" 0 "2 $none" "$clean" "$depth"
+  expect "they pass after main is merged into the branch ($depth)" 0 "3 $none" "$clean_merged" "$depth"
+  expect "a token main already had is not this branch's ($depth)" 0 "3 $none" "$inherits" "$depth"
+done
+expect "a gitleaks file in the checkout does not switch the rules off" 1 "$found" "$own_rules" 1
+expect "a broken configuration is a failed scan, not a finding" 1 "the scan itself failed" "$clean" 1 "$work/broken.toml"
+expect "a commit that does not exist fails, it does not pass" 1 "could not be fetched" 0123456789012345678901234567890123456789 1
 
 exit "$failed"

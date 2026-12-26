@@ -112,23 +112,25 @@ step of a job it runs anyway:
       - uses: thalovant/.github/actions/secret-check@<commit> # main
 ```
 
-- **What it reads.** Each commit the pull request adds, one by one. A secret
-  added in one commit and removed in the next is still found: both commits
-  stay readable after a squash merge. Nothing else is fetched; the default
-  shallow checkout is enough.
+- **What it reads.** Each commit the pull request adds, one by one, and what a
+  merge commit adds by itself (a conflict resolved by hand). A secret added in
+  one commit and removed in the next is still found: both commits stay
+  readable after a squash merge. What `main` already had is not read again.
+  The default shallow checkout is enough; the step fetches the rest of the
+  history.
 - **What it says.** The rule, the file and the commit. The value is never
   printed (`gitleaks --redact`).
 - **What to do on a finding.** Treat the credential as leaked: replace it
   where it is used, then remove it from the branch. For a made-up value, add
   `# gitleaks:allow` to its line, or its fingerprint to `.gitleaksignore`.
-- **Rules.** gitleaks' own by default; `config:` names a file of the
-  repository for more. The scan fails, and never passes, when it could not
+- **Rules.** gitleaks' own by default, also when the repository holds a
+  `.gitleaks.toml`; `config:` names a file to use instead. The scan fails, and never passes, when it could not
   be made: gitleaks alone answers "no leaks found" when git fails.
 - **Other events.** On a push the step only installs gitleaks and gives its
   path (`outputs.gitleaks`), so a workflow that scans in its own way uses the
   same version and checksum.
 
-`actions/secret-check/test.sh` proves the three answers on throwaway
+`actions/secret-check/test.sh` proves these answers on throwaway
 repositories; the Lint workflow here runs it.
 
 ## What every workflow should have
