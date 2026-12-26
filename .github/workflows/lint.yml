@@ -57,3 +57,13 @@ jobs:
                       failed = True
           sys.exit(1 if failed else 0)
           PY
+      # The secret check reads this pull request's own commits, then proves
+      # itself on throwaway repositories: a made-up token is found, ordinary
+      # commits pass, and a scan that cannot be made fails.
+      - name: Secret check
+        id: secrets
+        uses: ./actions/secret-check
+      - name: Test the secret check
+        env:
+          GITLEAKS: ${{ steps.secrets.outputs.gitleaks }}
+        run: bash actions/secret-check/test.sh "${GITLEAKS}"
