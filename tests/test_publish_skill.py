@@ -37,6 +37,14 @@ class Api(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def cut_short(self, status):
+        """An answer that stops half way."""
+        self.send_response(status)
+        self.send_header("Content-Length", "100")
+        self.end_headers()
+        self.wfile.write(b"{")
+        self.close_connection = True
+
     def handle_call(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self.server.calls.append((self.command, self.path, self.headers.get("Authorization"), body))
@@ -47,15 +55,13 @@ class Api(BaseHTTPRequestHandler):
         if self.command == "GET" and self.path.startswith("/v1/marketplace/skills?"):
             return self.reply(*self.server.listing)
         if self.command == "POST":
+            if self.server.cut_uploads:
+                self.server.cut_uploads -= 1
+                return self.cut_short(self.server.upload[0])
             return self.reply(*self.server.upload)
-        if self.server.cut:  # an answer that stops half way
+        if self.server.cut:
             self.server.cut -= 1
-            self.send_response(200)
-            self.send_header("Content-Length", "100")
-            self.end_headers()
-            self.wfile.write(b"{")
-            self.close_connection = True
-            return None
+            return self.cut_short(200)
         return self.reply(200, {"items": [{"version": "1.2.3", "channel": "stable", "source_ref": "x"}]})
 
     do_GET = do_POST = handle_call
@@ -66,6 +72,7 @@ class PublishSkill(unittest.TestCase):
         self.server = HTTPServer(("127.0.0.1", 0), Api)
         self.server.calls = []
         self.server.cut = 0
+        self.server.cut_uploads = 0
         self.server.listing = (200, {"data": [{"id": ID, "skill_id": "thalovant-skill-example"}]})
         self.server.upload = (201, {"sha256": hashlib.sha256(CONTENT).hexdigest()})
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -167,6 +174,15 @@ class PublishSkill(unittest.TestCase):
 
         self.assertEqual(code, 0, output)
         self.assertEqual(len(self.uploads()), 1)
+
+    def test_a_conflict_cut_half_way_is_not_taken_for_another_wheel(self):
+        self.server.upload = (409, {"detail": "exists", "idempotent": True})
+        self.server.cut_uploads = 1
+
+        code, output = self.run_script()
+
+        self.assertEqual(code, 0, output)
+        self.assertEqual(len(self.uploads()), 2)
 
     def test_without_the_permission_it_says_which(self):
         code, output = self.run_script(ACTIONS_ID_TOKEN_REQUEST_URL=None, ACTIONS_ID_TOKEN_REQUEST_TOKEN=None)
