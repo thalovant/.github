@@ -1,0 +1,341 @@
+# Publishes a skill's wheel to the Thalovant marketplace, with no stored secret.
+#
+# For skills whose repository is public. The run proves who it is with GitHub's
+# own identity (OIDC): the job below asks GitHub for a short-lived token and the
+# Thalovant API checks it. There is no release token to store, leak or rotate.
+#
+# The caller builds and tests the wheel in a job of its own, which has no
+# identity, and hands it over as a workflow artifact with its SHA256. The job
+# here checks out nothing and runs none of the skill's code: it checks that the
+# artifact holds exactly the wheel the caller validated, and uploads it.
+#
+# What the API requires of the run, whatever this file says: it is in the
+# repository registered for that skill (its source_url), on the tag v<version>
+# of the wheel, started by a tag push or by hand, on a GitHub-hosted runner, in
+# Thalovant's organization, through this file.
+#
+# The caller grants id-token: write, and nothing else, to the job that calls
+# this and to no other (docs/ci.md has the lines to copy).
+name: Publish a skill
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        description: Name of this run's artifact that holds the wheel
+        type: string
+        default: distributions
+      filename:
+        description: File name of the wheel the build job validated
+        type: string
+        required: true
+      sha256:
+        description: SHA256 of that wheel
+        type: string
+        required: true
+      package:
+        description: Package name, normalized (thalovant-skill-example)
+        type: string
+        required: true
+      version:
+        description: Version of the wheel; the run has to be on the tag v<version>
+        type: string
+        required: true
+      channel:
+        description: Marketplace channel, stable or alpha
+        type: string
+        required: true
+      changelog:
+        description: Text shown with the version
+        type: string
+        default: See the matching GitHub release for changes.
+
+permissions: {}
+
+jobs:
+  publish:
+    name: Publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      id-token: write
+    env:
+      API_BASE: https://api.thalovant.com
+    steps:
+      - name: Download what the build job made
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/bundle
+
+      - name: Publish the wheel through the marketplace API
+        env:
+          BUNDLE_DIR: ${{ runner.temp }}/bundle
+          PACKAGE: ${{ inputs.package }}
+          SLUG: ${{ inputs.package }}
+          VERSION: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+          FILENAME: ${{ inputs.filename }}
+          WHEEL_SHA256: ${{ inputs.sha256 }}
+          CHANGELOG: ${{ inputs.changelog }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import hashlib, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request, uuid
+          from pathlib import Path
+
+          # The API's own setting (SKILL_RELEASE_OIDC_AUDIENCE) must be this exact string.
+          AUDIENCE = "https://api.thalovant.com/skill-release"
+          USER_AGENT = "thalovant-skill-release/2 (GitHub Actions; +https://github.com/thalovant/.github)"
+
+          def fail(message):
+              sys.exit(f"::error::{message}")
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              # A redirect is never followed. urllib would send the Authorization header again to
+              # wherever the Location points, another origin included: the run's ID token (and, for
+              # GitHub's endpoint, the runner's own token) goes to the address it was meant for and
+              # nowhere else. A 3xx therefore reaches the caller as an HTTP error.
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          urllib.request.install_opener(urllib.request.build_opener(NoRedirect))
+
+          api = os.environ["API_BASE"].rstrip("/")
+          package, version = os.environ["PACKAGE"], os.environ["VERSION"]
+          slug, channel = os.environ["SLUG"], os.environ["CHANNEL"]
+          expected_sha, filename = os.environ["WHEEL_SHA256"], os.environ["FILENAME"]
+          bundle = Path(os.environ["BUNDLE_DIR"])
+
+          # What the caller says is data to check here, never trusted: only plain names get further.
+          for label, value, pattern in (
+              ("package", package, r"[a-z0-9][a-z0-9-]*"),
+              ("slug", slug, r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}"),
+              ("version", version, r"[0-9A-Za-z][0-9A-Za-z.+!_-]*"),
+              ("channel", channel, r"[a-z0-9][a-z0-9._-]{0,15}"),
+              ("wheel file name", filename, r"[A-Za-z0-9][A-Za-z0-9._+-]*\.whl"),
+              ("wheel SHA256", expected_sha, r"[0-9a-f]{64}"),
+          ):
+              if not re.fullmatch(pattern, value):
+                  fail(f"the caller gave a {label} that is not a plain value: {value[:60]!r}")
+          wheel = bundle / filename
+          if wheel.parent != bundle or wheel.is_symlink() or not wheel.is_file():
+              fail("the wheel is not an ordinary file of the downloaded bundle")
+          wheels = sorted(path.name for path in bundle.glob("*.whl"))
+          if wheels != [filename]:
+              fail(f"the artifact holds the wheels {wheels}, not exactly {filename}")
+          # Read once: the bytes that are hashed are the bytes that are uploaded.
+          wheel_bytes = wheel.read_bytes()
+          if hashlib.sha256(wheel_bytes).hexdigest() != expected_sha:
+              fail("the wheel does not have the SHA256 the caller validated; refusing to publish")
+          changelog = os.environ.get("CHANGELOG", "").strip()[:8000]
+
+          def id_token():
+              # A fresh ID token for the API's audience: they live five minutes, and a retry can come minutes
+              # after the first attempt, so every attempt of every call asks for its own. Masked at once; it
+              # is held in a local variable only, and never printed, written or passed on.
+              try:
+                  base = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+                  bearer = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+              except KeyError:
+                  fail("this job cannot ask GitHub for an ID token: the calling job must grant permissions: id-token: write (docs/ci.md in thalovant/.github)")
+              url = base + ("&" if "?" in base else "?") + "audience=" + urllib.parse.quote(AUDIENCE, safe="")
+              ask = urllib.request.Request(url, headers={
+                  "Authorization": f"Bearer {bearer}",
+                  "Accept": "application/json; api-version=2.0",
+                  "User-Agent": USER_AGENT,
+              })
+              with urllib.request.urlopen(ask, timeout=30) as reply:
+                  token = json.load(reply)["value"]
+              if not isinstance(token, str) or token.count(".") != 2:
+                  raise ValueError("GitHub answered with no ID token")
+              print(f"::add-mask::{token}")
+              return token
+
+          def retry_after(exc):
+              try:
+                  return min(int(exc.headers.get("Retry-After", "")), 60)
+              except (AttributeError, TypeError, ValueError):
+                  return 0
+
+          def request(method, path, body=None, content_type=None, attempts=6):
+              # One API call. A 5xx, a 429 or a dropped connection is retried with a growing wait (or the
+              # API's Retry-After, capped) and a NEW ID token. Any other client error is the API's answer.
+              # Repeating a POST is safe: the API answers the same wheel from the same run's repository and
+              # commit 409 with "idempotent": true, handled below as published.
+              for attempt in range(1, attempts + 1):
+                  wait = 20 * attempt
+                  try:
+                      token = id_token()
+                  except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError, TypeError) as exc:
+                      if attempt == attempts:
+                          fail(f"GitHub gave no ID token for {method} {path} ({type(exc).__name__})")
+                      print(f"::warning::GitHub gave no ID token ({type(exc).__name__}); retrying in {wait}s ({attempt}/{attempts})")
+                      time.sleep(wait)
+                      continue
+                  headers = {"User-Agent": USER_AGENT, "Authorization": f"Bearer {token}", "Accept": "application/json"}
+                  if content_type:
+                      headers["Content-Type"] = content_type
+                  req = urllib.request.Request(api + path, data=body, method=method, headers=headers)
+                  try:
+                      with urllib.request.urlopen(req, timeout=300) as resp:
+                          raw = resp.read()
+                          return resp.status, (json.loads(raw) if raw else None)
+                  except urllib.error.HTTPError as exc:
+                      if 300 <= exc.code < 400:
+                          fail(f"{method} {path} answered {exc.code}, a redirect: this step never follows one (the ID token is sent to {api} and nowhere else)")
+                      raw = exc.read()
+                      if not (exc.code >= 500 or exc.code == 429) or attempt == attempts:
+                          try:
+                              return exc.code, json.loads(raw)
+                          except ValueError:
+                              return exc.code, raw.decode(errors="replace")
+                      wait = max(wait, retry_after(exc))
+                      print(f"::warning::{method} {path} answered {exc.code}; retrying in {wait}s ({attempt}/{attempts})")
+                  except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                      if attempt == attempts:
+                          raise
+                      print(f"::warning::{method} {path} did not answer ({type(exc).__name__}); retrying in {wait}s ({attempt}/{attempts})")
+                  time.sleep(wait)
+
+          def describe(resp):
+              # The refusal's stable code and sentence on one line, and nothing else from the body.
+              if isinstance(resp, dict):
+                  detail, code = resp.get("detail"), resp.get("code")
+                  if isinstance(detail, dict):
+                      code, detail = code or detail.get("code"), detail.get("detail")
+                  text = f"{code}: {detail}" if code else f"{detail}"
+              else:
+                  text = str(resp)
+              return " ".join(text.split())[:400]
+
+          HINTS = {
+              "skill_release_oidc_repository_not_registered": "a staff member sets this skill's source_url (https://github.com/<owner>/<repo>) in the marketplace first",
+              "skill_release_oidc_repository_mismatch": "this repository is not the one registered for the skill",
+              "skill_release_oidc_ref_not_release_tag": "run the release on the tag itself (push it, or dispatch with Use workflow from: Tag vX.Y.Z)",
+              "skill_release_oidc_ref_version_mismatch": "the tag the run is on must be v<version> of the wheel",
+              "skill_release_global_only": "only the platform's own (global) skills are released this way",
+              "skill_release_token_wheels_only": "a release uploads a wheel and nothing else",
+          }
+
+          def refused(what, status, resp):
+              text = describe(resp)
+              if status in (401, 403):
+                  code = resp.get("code") if isinstance(resp, dict) else None
+                  if not isinstance(code, str):
+                      code = None
+                  if code in HINTS:
+                      text += f" ({HINTS[code]})"
+                  elif not code:
+                      text += " (no code: the API may not accept GitHub identities yet, or it refused the request before it read it)"
+                  elif code.startswith("skill_release_oidc_"):
+                      text += " (the API did not accept this run's GitHub identity; docs/ci.md lists what it checks)"
+              return f"::error::{what} {status}: {text}"
+
+          def multipart(fields, file_field, name, content):
+              boundary = f"----thalovant-{uuid.uuid4().hex}"
+              parts = []
+              for key, value in fields.items():
+                  parts.append(
+                      f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n".encode()
+                      + str(value).encode() + b"\r\n"
+                  )
+              parts.append(
+                  f"--{boundary}\r\nContent-Disposition: form-data; name=\"{file_field}\"; "
+                  f"filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n".encode()
+                  + content + b"\r\n"
+              )
+              parts.append(f"--{boundary}--\r\n".encode())
+              return b"".join(parts), f"multipart/form-data; boundary={boundary}"
+
+          def warn_not_in_marketplace(detail):
+              print(f"::warning::{package} {version} was built but not published: {detail}")
+              print("Add the skill to the marketplace "
+                    f"(POST {api}/v1/marketplace/skills), then re-run the failed jobs of this run: "
+                    "the publish job starts again from the wheel the build job kept.")
+
+          # The versions endpoint is keyed by the skill's UUID; the slug is its
+          # skill_id, so resolve it from the list first.
+          status, skills = request("GET", "/v1/marketplace/skills?include_inactive=true")
+          if status in (401, 403):
+              sys.exit(refused("marketplace list returned", status, skills))
+          if status != 200:
+              sys.exit(f"::error::marketplace list returned {status}: {describe(skills)}")
+          rows = skills.get("data", []) if isinstance(skills, dict) else []
+          matches = [r for r in rows if r.get("skill_id") == slug] or \
+                    [r for r in rows if (r.get("package_name") or "") == package]
+          if not matches:
+              # The API shows a run only the platform skills registered to its own repository, so "not in
+              # the marketplace at all" and "registered to another repository, or to none" look the same
+              # from here. A release that silently does not publish is worse than a failed one: both are red.
+              sys.exit(f"::error::no skill is registered to this repository; staff must set the skill's source_url to "
+                       f"https://github.com/<this repository> (looked for skill_id={slug!r} or package_name={package!r}). "
+                       "If the skill is not in the marketplace at all, add it first "
+                       f"(POST {api}/v1/marketplace/skills). "
+                       f"{package} {version} was built but NOT published: re-run the failed jobs of this run afterwards, "
+                       "the publish job starts again from the wheel the build job kept.")
+          skill_id = matches[0]["id"]
+
+          fields = {"version": version, "channel": channel}
+          if changelog:
+              fields["changelog"] = changelog
+          body, content_type = multipart(fields, "wheel", filename, wheel_bytes)
+          status, resp = request("POST", f"/v1/marketplace/skills/{skill_id}/versions", body, content_type)
+          published_now = status == 201
+          if status == 201:
+              print(f"published {package} {version} on channel {channel} as marketplace skill {skill_id}")
+              if isinstance(resp, dict):
+                  got = resp.get("sha256")
+                  if got and got != expected_sha:
+                      sys.exit(f"::error::API stored sha256 {got} but the built wheel is {expected_sha}")
+          elif status == 404:
+              # Not published is a failed release, never a green one.
+              warn_not_in_marketplace(f"POST returned 404: {describe(resp)}")
+              sys.exit(1)
+          elif status == 409:
+              idempotent = isinstance(resp, dict) and bool(
+                  resp.get("idempotent") or (isinstance(resp.get("detail"), dict) and resp["detail"].get("idempotent"))
+              )
+              if idempotent:
+                  print(f"::warning::{package} {version} was already published with identical contents; nothing to do ({describe(resp)})")
+              else:
+                  sys.exit(f"::error::{package} {version} already exists in the index and wheels are immutable; bump the version and release again ({describe(resp)})")
+          elif status == 422:
+              sys.exit(f"::error::marketplace rejected the release (422): {describe(resp)}")
+          elif 400 <= status < 500:
+              sys.exit(refused("marketplace refused the release", status, resp))
+          else:
+              sys.exit(f"::error::marketplace returned {status}: {describe(resp)}")
+
+          # The API inserts the version row after pushing the index, so it is
+          # listed at once; a short poll only covers read replicas or a retry.
+          # After an idempotent 409 the row predates this run and may sit on
+          # another channel, so a miss there is a warning, not a failure.
+          deadline = time.monotonic() + (120 if published_now else 10)
+          listed = None
+          while True:
+              status, versions = request("GET", f"/v1/marketplace/skills/{skill_id}/versions")
+              items = versions.get("items", []) if isinstance(versions, dict) else []
+              listed = next((v for v in items if v.get("version") == version and v.get("channel") == channel), None)
+              if listed or time.monotonic() >= deadline:
+                  break
+              time.sleep(5)
+          if not listed:
+              message = f"{version} on channel {channel} is not listed by GET /v1/marketplace/skills/{skill_id}/versions (last status {status}: {describe(versions)})"
+              if published_now:
+                  sys.exit(f"::error::{message}")
+              print(f"::warning::{message}")
+              listed = {}
+
+          summary = {
+              "skill_id": skill_id, "slug": slug, "package": package, "version": version,
+              "channel": channel, "sha256": expected_sha,
+              **{k: resp.get(k) for k in ("wheel_path", "index_url") if isinstance(resp, dict) and resp.get(k)},
+              "source_ref": listed.get("source_ref"),
+          }
+          print(json.dumps(summary, indent=2))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+              fh.write(f"## Released {package} {version} ({channel})\n\n")
+              for key, value in summary.items():
+                  fh.write(f"- **{key}**: `{value}`\n")
+          PY
