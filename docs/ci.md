@@ -7,6 +7,7 @@ is its own: its build, its release, its deployment.
 | Shared piece | What it does | Used by |
 | --- | --- | --- |
 | [`skill-ci.yml`](../.github/workflows/skill-ci.yml) | Lint, intent and package checks, and the test suite of a skill | Skill repositories |
+| [`publish-skill.yml`](../.github/workflows/publish-skill.yml) | Publishes a skill's wheel to the marketplace with the run's own GitHub identity, no stored secret | Public skill repositories |
 | [`actions/tested-tree`](../actions/tested-tree/action.yml) | Lets a push run skip tests its pull request already passed on the same files | Any repository |
 | [`actions/ci-scope`](../actions/ci-scope/action.yml) | Tells a job that a change is prose only, so it skips installs and tests | Any repository |
 | [`actions/secret-check`](../actions/secret-check/action.yml) | Fails a pull request whose commits contain a credential, before the merge | Any repository |
@@ -150,10 +151,47 @@ repositories; the Lint workflow here runs it.
 
 ## What stays in each repository
 
-- **Publishing and signing.** An image signature and a skill release are
-  accepted because they come from one named workflow in one named repository.
+- **Publishing and signing.** An image signature or a package upload is
+  accepted because it comes from one named workflow in one named repository.
   Moving that job to a shared file would change the identity being checked.
+  The marketplace is the exception: its API expects a public skill to come
+  through `publish-skill.yml` here ([below](#releasing-a-public-skill)).
 - **Anything that needs a secret.** Nothing in this repository reads one.
+
+## Releasing a public skill
+
+The skill's own `release.yml` builds and tests the wheel on a version tag, then
+one job hands it to [`publish-skill.yml`](../.github/workflows/publish-skill.yml):
+
+```yaml
+  marketplace:
+    needs: build
+    permissions:
+      id-token: write
+    uses: thalovant/.github/.github/workflows/publish-skill.yml@<commit> # main
+    with:
+      artifact: distributions
+      filename: ${{ needs.build.outputs.filename }}
+      sha256: ${{ needs.build.outputs.sha256 }}
+      package: ${{ needs.build.outputs.package }}
+      version: ${{ needs.build.outputs.version }}
+      channel: ${{ needs.build.outputs.channel }}
+```
+
+- **No secret.** The job asks GitHub for a token that lives five minutes and
+  says which repository, tag and workflow is running. The API checks it.
+- **Give `id-token: write` to this job only.** A job that runs the skill's code
+  must not be able to ask for that token.
+- **What the API requires:** the repository is in Thalovant's organization and is
+  the one registered for the skill (its `source_url`), the run is on the tag `v<version>` of the wheel, started
+  by a tag push or by hand from the tag itself, on a GitHub-hosted runner, and
+  through this workflow.
+- **What fails the job:** an artifact that does not hold exactly the wheel the
+  build validated, a skill the marketplace does not know, and any refusal.
+  Uploading the same wheel again from the same commit is not an error.
+
+`tests/test_publish_skill.py` runs the workflow's script against a stand-in for
+the API; the Lint workflow here runs it.
 
 ## Changing a shared workflow
 
