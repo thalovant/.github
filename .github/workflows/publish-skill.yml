@@ -81,7 +81,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I - <<'PY'
-          import hashlib, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request, uuid
+          import hashlib, http.client, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request, uuid
           from pathlib import Path
 
           # The API's own setting (SKILL_RELEASE_OIDC_AUDIENCE) must be this exact string.
@@ -130,7 +130,10 @@ jobs:
               fail("the wheel does not have the SHA256 the caller validated; refusing to publish")
           changelog = os.environ.get("CHANGELOG", "").strip()[:8000]
 
-          def id_token():
+          # No answer, or one that stopped half way (IncompleteRead is no OSError).
+          DROPPED = (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError)
+
+          def id_token(timeout=30):
               # A fresh ID token for the API's audience: they live five minutes, and a retry can come minutes
               # after the first attempt, so every attempt of every call asks for its own. Masked at once; it
               # is held in a local variable only, and never printed, written or passed on.
@@ -145,7 +148,7 @@ jobs:
                   "Accept": "application/json; api-version=2.0",
                   "User-Agent": USER_AGENT,
               })
-              with urllib.request.urlopen(ask, timeout=30) as reply:
+              with urllib.request.urlopen(ask, timeout=timeout) as reply:
                   token = json.load(reply)["value"]
               if not isinstance(token, str) or token.count(".") != 2:
                   raise ValueError("GitHub answered with no ID token")
@@ -158,6 +161,25 @@ jobs:
               except (AttributeError, TypeError, ValueError):
                   return 0
 
+          def error_body(exc):
+              try:
+                  return exc.read()
+              except DROPPED:
+                  return b""
+
+          def look(path, seconds):
+              # One quick GET for the check after the upload: no answer is an answer here (status 0), so the
+              # check ends on time and says what it saw.
+              try:
+                  req = urllib.request.Request(api + path, headers={
+                      "User-Agent": USER_AGENT, "Authorization": f"Bearer {id_token(seconds)}", "Accept": "application/json"})
+                  with urllib.request.urlopen(req, timeout=seconds) as resp:
+                      return resp.status, json.loads(resp.read())
+              except urllib.error.HTTPError as exc:
+                  return exc.code, error_body(exc).decode(errors="replace")
+              except (*DROPPED, ValueError, KeyError, TypeError) as exc:
+                  return 0, f"no answer ({type(exc).__name__})"
+
           def request(method, path, body=None, content_type=None, attempts=6):
               # One API call. A 5xx, a 429 or a dropped connection is retried with a growing wait (or the
               # API's Retry-After, capped) and a NEW ID token. Any other client error is the API's answer.
@@ -167,7 +189,7 @@ jobs:
                   wait = 20 * attempt
                   try:
                       token = id_token()
-                  except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError, TypeError) as exc:
+                  except (*DROPPED, ValueError, KeyError, TypeError) as exc:
                       if attempt == attempts:
                           fail(f"GitHub gave no ID token for {method} {path} ({type(exc).__name__})")
                       print(f"::warning::GitHub gave no ID token ({type(exc).__name__}); retrying in {wait}s ({attempt}/{attempts})")
@@ -184,7 +206,7 @@ jobs:
                   except urllib.error.HTTPError as exc:
                       if 300 <= exc.code < 400:
                           fail(f"{method} {path} answered {exc.code}, a redirect: this step never follows one (the ID token is sent to {api} and nowhere else)")
-                      raw = exc.read()
+                      raw = error_body(exc)
                       if not (exc.code >= 500 or exc.code == 429) or attempt == attempts:
                           try:
                               return exc.code, json.loads(raw)
@@ -192,7 +214,7 @@ jobs:
                               return exc.code, raw.decode(errors="replace")
                       wait = max(wait, retry_after(exc))
                       print(f"::warning::{method} {path} answered {exc.code}; retrying in {wait}s ({attempt}/{attempts})")
-                  except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                  except DROPPED as exc:
                       if attempt == attempts:
                           raise
                       print(f"::warning::{method} {path} did not answer ({type(exc).__name__}); retrying in {wait}s ({attempt}/{attempts})")
@@ -314,7 +336,8 @@ jobs:
           deadline = time.monotonic() + (120 if published_now else 10)
           listed = None
           while True:
-              status, versions = request("GET", f"/v1/marketplace/skills/{skill_id}/versions")
+              left = min(30, max(5, deadline - time.monotonic()))
+              status, versions = look(f"/v1/marketplace/skills/{skill_id}/versions", left)
               items = versions.get("items", []) if isinstance(versions, dict) else []
               listed = next((v for v in items if v.get("version") == version and v.get("channel") == channel), None)
               if listed or time.monotonic() >= deadline:

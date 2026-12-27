@@ -48,6 +48,14 @@ class Api(BaseHTTPRequestHandler):
             return self.reply(*self.server.listing)
         if self.command == "POST":
             return self.reply(*self.server.upload)
+        if self.server.cut:  # an answer that stops half way
+            self.server.cut -= 1
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"{")
+            self.close_connection = True
+            return None
         return self.reply(200, {"items": [{"version": "1.2.3", "channel": "stable", "source_ref": "x"}]})
 
     do_GET = do_POST = handle_call
@@ -57,6 +65,7 @@ class PublishSkill(unittest.TestCase):
     def setUp(self):
         self.server = HTTPServer(("127.0.0.1", 0), Api)
         self.server.calls = []
+        self.server.cut = 0
         self.server.listing = (200, {"data": [{"id": ID, "skill_id": "thalovant-skill-example"}]})
         self.server.upload = (201, {"sha256": hashlib.sha256(CONTENT).hexdigest()})
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -93,7 +102,9 @@ class PublishSkill(unittest.TestCase):
         self.assertEqual(code, 0, output)
         (_, path, authorization, body), = self.uploads()
         self.assertEqual((path, authorization), (f"/v1/marketplace/skills/{ID}/versions", f"Bearer {TOKEN}"))
-        self.assertIn(CONTENT, body)
+        self.assertIn(
+            f'name="wheel"; filename="{WHEEL}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode()
+            + CONTENT + b"\r\n--", body)
         self.assertIn(b"What changed.", body)
         self.assertNotIn(b"the source archive", body)
         asked = [call[1] for call in self.server.calls if call[1].startswith("/token")]
@@ -149,6 +160,13 @@ class PublishSkill(unittest.TestCase):
                 self.server.upload = (status, body)
                 code, output = self.run_script()
                 self.assertEqual(code == 0, passes, output)
+
+    def test_an_answer_cut_half_way_is_asked_for_again(self):
+        self.server.cut = 1
+        code, output = self.run_script()
+
+        self.assertEqual(code, 0, output)
+        self.assertEqual(len(self.uploads()), 1)
 
     def test_without_the_permission_it_says_which(self):
         code, output = self.run_script(ACTIONS_ID_TOKEN_REQUEST_URL=None, ACTIONS_ID_TOKEN_REQUEST_TOKEN=None)

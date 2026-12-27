@@ -182,8 +182,8 @@ one job hands it to [`publish-skill.yml`](../.github/workflows/publish-skill.yml
   says which repository, tag and workflow is running. The API checks it.
 - **Give `id-token: write` to this job only.** A job that runs the skill's code
   must not be able to ask for that token.
-- **What the API requires:** the repository is the one registered for the skill
-  (its `source_url`), the run is on the tag `v<version>` of the wheel, started
+- **What the API requires:** the repository is in Thalovant's organization and is
+  the one registered for the skill (its `source_url`), the run is on the tag `v<version>` of the wheel, started
   by a tag push or by hand from the tag itself, on a GitHub-hosted runner, and
   through this workflow.
 - **What fails the job:** an artifact that does not hold exactly the wheel the
