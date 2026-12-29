@@ -13,6 +13,8 @@
 # What it does to keep runs short and cheap:
 #   - a push that lands a pull request whose run already passed on exactly the
 #     same files skips everything (actions/tested-tree);
+#   - with `pull-request-python-versions`, a pull request runs the suite on
+#     those versions only, and the push that lands it runs the others;
 #   - a change that touches only README.md, REFERENCE.md, CHANGELOG.md or
 #     docs/*.md skips the installs and tests, and still builds the package,
 #     because the README ships in it;
@@ -30,6 +32,13 @@ on:
         description: JSON list of the Python versions the test suite runs on
         type: string
         default: '["3.11", "3.12", "3.14"]'
+      pull-request-python-versions:
+        description: >-
+          JSON list, part of python-versions: what a pull request tests on. The
+          push that merges it then tests the others. Empty tests them all in the
+          pull request.
+        type: string
+        default: ""
       python:
         description: Python version for lint, intents and packaging
         type: string
@@ -95,6 +104,7 @@ jobs:
       pull-requests: read
     outputs:
       tested: ${{ steps.tree.outputs.tested }}
+      versions: ${{ steps.left.outputs.versions }}
     steps:
       - id: tree
         # A lookup that fails must never fail the run: the tests then simply run.
@@ -102,6 +112,24 @@ jobs:
         uses: thalovant/.github/actions/tested-tree@25df5bbf3d5529468e202049143a50a09ebf995a # main
         with:
           mode: check
+      # The Python versions no run has tested these files on yet.
+      - name: Python versions left to test
+        id: left
+        env:
+          TESTED: ${{ steps.tree.outputs.tested }}
+          ALL: ${{ inputs.python-versions }}
+          PULL_REQUEST: ${{ inputs.pull-request-python-versions }}
+        run: |
+          set -euo pipefail
+          if [ "${TESTED}" != true ]; then
+            left=$(jq -cn --argjson all "${ALL}" '$all')
+          elif [ -z "${PULL_REQUEST}" ]; then
+            left='[]'
+          else
+            left=$(jq -cn --argjson all "${ALL}" --argjson tested "${PULL_REQUEST}" '$all - $tested')
+          fi
+          echo "versions=${left}" >> "${GITHUB_OUTPUT}"
+          echo "Left to test: ${left}"
 
   checks:
     name: lint, intents, package
@@ -165,13 +193,14 @@ jobs:
   test:
     name: test
     needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.tested != 'true' }}
+    # `versions` is empty when there was no gate (not a push) or it failed: all of them, then.
+    if: ${{ !cancelled() && needs.gate.outputs.versions != '[]' }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ${{ fromJSON(inputs.python-versions) }}
+        python-version: ${{ fromJSON((github.event_name == 'pull_request' && inputs.pull-request-python-versions) || needs.gate.outputs.versions || inputs.python-versions) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
