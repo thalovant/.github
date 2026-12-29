@@ -79,6 +79,10 @@ on:
         description: Command that runs the runtime suite
         type: string
         default: ""
+      test-runs-on:
+        description: Runner of the test jobs. A private repository can pass what `own-runner` answered.
+        type: string
+        default: ubuntu-latest
       timeout-minutes:
         description: Limit of each test job, in minutes
         type: number
@@ -214,7 +218,7 @@ jobs:
     needs: gate
     # `versions` is empty when there was no gate (not a push) or it failed: all of them, then.
     if: ${{ !cancelled() && needs.gate.outputs.versions != '[]' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.test-runs-on || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     strategy:
       fail-fast: false
