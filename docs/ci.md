@@ -10,6 +10,7 @@ is its own: its build, its release, its deployment.
 | [`publish-skill.yml`](../.github/workflows/publish-skill.yml) | Publishes a skill's wheel to the marketplace with the run's own GitHub identity, no stored secret | Public skill repositories |
 | [`actions/tested-tree`](../actions/tested-tree/action.yml) | Lets a push run skip tests its pull request already passed on the same files | Any repository |
 | [`actions/ci-scope`](../actions/ci-scope/action.yml) | Tells a job that a change is prose only, so it skips installs and tests | Any repository |
+| [`actions/own-runner`](../actions/own-runner/action.yml) | Sends a long test job to our own machine when it is free, to GitHub's when it is not | Private repositories |
 | [`actions/secret-check`](../actions/secret-check/action.yml) | Fails a pull request whose commits contain a credential, before the merge | Any repository |
 
 ## A skill repository
@@ -99,6 +100,63 @@ jobs:
 Leave the marker from one job only, and only in a run that tests everything it
 would test on `main`. A job that publishes (an image, a package) keeps
 running on the push: only the tests are skipped.
+
+## Long tests on our own machine
+
+GitHub bills a private repository by the minute, and nothing for a job on a
+machine of ours. One machine takes the longest test jobs. It may be off or
+busy, so nothing depends on it: `own-runner` asks it first, and without an
+answer in half a minute the job runs at GitHub as before.
+
+Limits:
+
+- Private repositories only. On a public one a stranger's pull request would
+  run on that machine; the action refuses.
+- Tests that need no secret only. No deployment, release or signing job.
+- If the machine is switched off in the middle of a job, that job fails:
+  run it again.
+
+A repository needs a runner registered on the machine, and this file as
+`.github/workflows/own-runner.yml`:
+
+```yaml
+name: Own runner
+run-name: Own runner ${{ inputs.asked }}
+on:
+  workflow_dispatch:
+    inputs:
+      asked:
+        description: Who asks (set by the own-runner action)
+        required: true
+permissions: {}
+jobs:
+  here:
+    runs-on: thalovant-tests
+    timeout-minutes: 1
+    steps:
+      - run: echo here
+```
+
+Then, in the workflow with the long job:
+
+```yaml
+jobs:
+  where:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # starts and cancels that small job; runs no code of the repository
+    outputs:
+      runs-on: ${{ steps.own.outputs.runs-on }}
+    steps:
+      - id: own
+        continue-on-error: true
+        uses: thalovant/.github/actions/own-runner@<commit> # main
+  test:
+    needs: where
+    if: ${{ !cancelled() }}
+    runs-on: ${{ needs.where.outputs.runs-on || 'ubuntu-latest' }}
+```
 
 ## Catching a secret before the merge
 

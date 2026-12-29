@@ -1,0 +1,69 @@
+# Send a long test job to Thalovant's own machine when it is free, and to GitHub's when it is not.
+#
+# GitHub bills a private repository's jobs by the minute, and nothing for a job
+# on a machine of ours. But a job sent to a machine that is off or busy waits, up
+# to a day, and GitHub has no "or else". So this action asks first: it starts the
+# repository's `own-runner.yml`, a job of one second on that machine, and gives
+# it half a minute to answer. No answer means GitHub's machine, as before.
+#
+# Only for a private repository, and only for jobs that need no secret. On a
+# public one anybody's pull request would run on our machine: this action then
+# always answers with GitHub's.
+#
+# The calling job needs `actions: write` (to start and cancel that small job) and
+# must run no code of the repository.
+name: Own runner
+description: Answer with the runner a long test job should use, ours if it is free, GitHub's otherwise.
+
+inputs:
+  token:
+    description: Token that may start a workflow of the repository
+    required: false
+    default: ${{ github.token }}
+  seconds:
+    description: How long our machine has to answer
+    required: false
+    default: "30"
+
+outputs:
+  runs-on:
+    description: Value for the job's `runs-on`
+    value: ${{ steps.ask.outputs.runs-on || 'ubuntu-latest' }}
+
+runs:
+  using: composite
+  steps:
+    - name: Is our own machine free?
+      id: ask
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        SECONDS_TO_ANSWER: ${{ inputs.seconds }}
+        PRIVATE: ${{ github.event.repository.private }}
+        BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        # Whatever goes wrong here, the tests run on GitHub's machine.
+        set -uo pipefail
+        answer() {
+          echo "runs-on=$1" >> "${GITHUB_OUTPUT}"
+          echo "::notice::own-runner: $1 ($2)"
+          exit 0
+        }
+        [ "${PRIVATE}" = true ] || answer ubuntu-latest "this repository is not private"
+        api="repos/${GITHUB_REPOSITORY}/actions"
+        asked="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${RANDOM}"
+        gh api --silent -X POST "${api}/workflows/own-runner.yml/dispatches" \
+          -f "ref=${BRANCH}" -f "inputs[asked]=${asked}" 2>/dev/null ||
+          answer ubuntu-latest "own-runner.yml could not be started"
+        run="" state=""
+        until=$((SECONDS + SECONDS_TO_ANSWER))
+        while [ "${SECONDS}" -lt "${until}" ]; do
+          read -r run state < <(gh api "${api}/workflows/own-runner.yml/runs?event=workflow_dispatch&per_page=30" \
+            --jq "[.workflow_runs[] | select(.display_title | endswith(\" ${asked}\"))][0] // empty | \"\(.id) \(.conclusion // .status)\"" \
+            2>/dev/null) || true
+          [ "${state}" != success ] || answer thalovant-tests "our machine is free"
+          sleep 2
+        done
+        # Nobody took it: it must not wait there for a day.
+        [ -z "${run}" ] || gh api --silent -X POST "${api}/runs/${run}/cancel" 2>/dev/null || true
+        answer ubuntu-latest "our machine did not answer in ${SECONDS_TO_ANSWER} s"
