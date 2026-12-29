@@ -105,6 +105,7 @@ jobs:
     outputs:
       tested: ${{ steps.tree.outputs.tested }}
       versions: ${{ steps.left.outputs.versions }}
+      owed: ${{ steps.owed.outputs.owed }}
     steps:
       - id: tree
         # A lookup that fails must never fail the run: the tests then simply run.
@@ -123,13 +124,31 @@ jobs:
           set -euo pipefail
           if [ "${TESTED}" != true ]; then
             left=$(jq -cn --argjson all "${ALL}" '$all')
-          elif [ -z "${PULL_REQUEST}" ]; then
+          elif [ -z "${PULL_REQUEST}" ] || [ "${PULL_REQUEST}" = '[]' ]; then
             left='[]'
           else
             left=$(jq -cn --argjson all "${ALL}" --argjson tested "${PULL_REQUEST}" '$all - $tested')
           fi
           echo "versions=${left}" >> "${GITHUB_OUTPUT}"
           echo "Left to test: ${left}"
+      # A prose-only merge skips its tests. But it also cancels the run of the
+      # merge before it, which may still have been testing the versions its
+      # pull request left out. Unless that run succeeded, this one owes them.
+      - name: Did the merge before this one finish its tests?
+        id: owed
+        if: inputs.pull-request-python-versions != '' && inputs.pull-request-python-versions != '[]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -uo pipefail
+          path="${GITHUB_WORKFLOW_REF%%@*}"
+          path="${path#"${GITHUB_REPOSITORY}/"}"
+          passed=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${BEFORE}&event=push&status=success&per_page=30" \
+            --jq "[.workflow_runs[] | select(.path == \"${path}\")] | length") || passed=0
+          if [ "${passed:-0}" -ge 1 ] 2>/dev/null; then owed=false; else owed=true; fi
+          echo "owed=${owed}" >> "${GITHUB_OUTPUT}"
+          echo "Tests owed for ${BEFORE}: ${owed}"
 
   checks:
     name: lint, intents, package
@@ -200,7 +219,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ${{ fromJSON((github.event_name == 'pull_request' && inputs.pull-request-python-versions) || needs.gate.outputs.versions || inputs.python-versions) }}
+        python-version: ${{ fromJSON((github.event_name == 'pull_request' && inputs.pull-request-python-versions != '[]' && inputs.pull-request-python-versions) || needs.gate.outputs.versions || inputs.python-versions) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -211,11 +230,11 @@ jobs:
         uses: thalovant/.github/actions/ci-scope@25df5bbf3d5529468e202049143a50a09ebf995a # main
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         id: python
-        if: steps.scope.outputs.run_tests == 'true'
+        if: steps.scope.outputs.run_tests == 'true' || needs.gate.outputs.owed == 'true'
         with:
           python-version: ${{ matrix.python-version }}
       - name: Cache dependency downloads
-        if: steps.scope.outputs.run_tests == 'true'
+        if: steps.scope.outputs.run_tests == 'true' || needs.gate.outputs.owed == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -223,7 +242,7 @@ jobs:
             ~/.cache/uv
           key: skill-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'setup.py', 'setup.cfg', '**/requirements*.txt', '.github/ci/*.txt', 'uv.lock', '.github/workflows/*.yml') }}
       - name: Install
-        if: steps.scope.outputs.run_tests == 'true'
+        if: steps.scope.outputs.run_tests == 'true' || needs.gate.outputs.owed == 'true'
         env:
           INSTALL: ${{ inputs.install }}
         run: |
@@ -231,7 +250,7 @@ jobs:
           uv venv --python "$(command -v python)" .venv
           eval "uv pip install --python .venv/bin/python ${INSTALL}"
       - name: Test
-        if: steps.scope.outputs.run_tests == 'true'
+        if: steps.scope.outputs.run_tests == 'true' || needs.gate.outputs.owed == 'true'
         env:
           TEST_COMMAND: ${{ inputs.test-command }}
         run: |

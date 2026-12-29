@@ -67,6 +67,10 @@ that land, but a fault that only shows on another one is seen on `main`, after
 the merge. So look at that run before a release, and leave the input out when
 the suite takes a few minutes only.
 
+A merge that changes only prose skips its tests, unless the merge before it
+has no successful run on `main` (it was cancelled by this one, or it failed).
+It then runs the versions left out, so none is lost between two quick merges.
+
 ## Not testing the same files twice
 
 A pull request run tests GitHub's trial merge of the branch into `main`. If
