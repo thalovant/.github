@@ -113,6 +113,10 @@ Limits:
 - Private repositories only. On a public one a stranger's pull request would
   run on that machine; the action refuses.
 - Tests that need no secret only. No deployment, release or signing job.
+- An answer is not a reservation, which GitHub does not have. Two runs that ask
+  within the same seconds can both be sent to the machine, and one then waits
+  for the other's job. So can the versions of one matrix. The wait costs time,
+  at most that job's own limit, and no money.
 - If the machine is switched off in the middle of a job, that job fails:
   run it again.
 

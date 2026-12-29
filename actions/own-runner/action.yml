@@ -6,6 +6,9 @@
 # repository's `own-runner.yml`, a job of one second on that machine, and gives
 # it half a minute to answer. No answer means GitHub's machine, as before.
 #
+# The answer is not a reservation: two runs that ask at the same moment can both
+# get our machine, and one waits for the other's job (docs/ci.md).
+#
 # Only for a private repository, and only for jobs that need no secret. On a
 # public one anybody's pull request would run on our machine: this action then
 # always answers with GitHub's.
