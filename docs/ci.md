@@ -52,6 +52,25 @@ The inputs are listed at the top of [`skill-ci.yml`](../.github/workflows/skill-
 A second suite that needs its own install (a lifecycle or end-to-end test)
 goes in `runtime-python-versions`, `runtime-install` and `runtime-command`.
 
+### A slow suite
+
+A suite that takes long on every Python version can run on one of them in the
+pull request and on the others once it is merged:
+
+```yaml
+      python-versions: '["3.11", "3.12", "3.14"]'
+      pull-request-python-versions: '["3.14"]'
+```
+
+Choose the version the hubs run. Every version is still tested on the files
+that land, but a fault that only shows on another one is seen on `main`, after
+the merge. So look at that run before a release, and leave the input out when
+the suite takes a few minutes only.
+
+A merge that changes only prose skips its tests, unless the merge before it
+has no successful run on `main` (it was cancelled by this one, or it failed).
+It then runs the versions left out, so none is lost between two quick merges.
+
 ## Not testing the same files twice
 
 A pull request run tests GitHub's trial merge of the branch into `main`. If

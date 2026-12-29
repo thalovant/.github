@@ -13,6 +13,8 @@
 # What it does to keep runs short and cheap:
 #   - a push that lands a pull request whose run already passed on exactly the
 #     same files skips everything (actions/tested-tree);
+#   - with `pull-request-python-versions`, a pull request runs the suite on
+#     those versions only, and the push that lands it runs the others;
 #   - a change that touches only README.md, REFERENCE.md, CHANGELOG.md or
 #     docs/*.md skips the installs and tests, and still builds the package,
 #     because the README ships in it;
@@ -30,6 +32,13 @@ on:
         description: JSON list of the Python versions the test suite runs on
         type: string
         default: '["3.11", "3.12", "3.14"]'
+      pull-request-python-versions:
+        description: >-
+          JSON list, part of python-versions: what a pull request tests on. The
+          push that merges it then tests the others. Empty tests them all in the
+          pull request.
+        type: string
+        default: ""
       python:
         description: Python version for lint, intents and packaging
         type: string
@@ -70,6 +79,10 @@ on:
         description: Command that runs the runtime suite
         type: string
         default: ""
+      test-runs-on:
+        description: Runner of the test jobs. A private repository can pass what `own-runner` answered.
+        type: string
+        default: ubuntu-latest
       timeout-minutes:
         description: Limit of each test job, in minutes
         type: number
@@ -95,6 +108,8 @@ jobs:
       pull-requests: read
     outputs:
       tested: ${{ steps.tree.outputs.tested }}
+      versions: ${{ steps.left.outputs.versions }}
+      owed: ${{ steps.owed.outputs.owed }}
     steps:
       - id: tree
         # A lookup that fails must never fail the run: the tests then simply run.
@@ -102,6 +117,42 @@ jobs:
         uses: thalovant/.github/actions/tested-tree@25df5bbf3d5529468e202049143a50a09ebf995a # main
         with:
           mode: check
+      # The Python versions no run has tested these files on yet.
+      - name: Python versions left to test
+        id: left
+        env:
+          TESTED: ${{ steps.tree.outputs.tested }}
+          ALL: ${{ inputs.python-versions }}
+          PULL_REQUEST: ${{ inputs.pull-request-python-versions }}
+        run: |
+          set -euo pipefail
+          if [ "${TESTED}" != true ]; then
+            left=$(jq -cn --argjson all "${ALL}" '$all')
+          elif [ -z "${PULL_REQUEST}" ] || [ "${PULL_REQUEST}" = '[]' ]; then
+            left='[]'
+          else
+            left=$(jq -cn --argjson all "${ALL}" --argjson tested "${PULL_REQUEST}" '$all - $tested')
+          fi
+          echo "versions=${left}" >> "${GITHUB_OUTPUT}"
+          echo "Left to test: ${left}"
+      # A prose-only merge skips its tests. But it also cancels the run of the
+      # merge before it, which may still have been testing the versions its
+      # pull request left out. Unless that run succeeded, this one owes them.
+      - name: Did the merge before this one finish its tests?
+        id: owed
+        if: inputs.pull-request-python-versions != '' && inputs.pull-request-python-versions != '[]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -uo pipefail
+          path="${GITHUB_WORKFLOW_REF%%@*}"
+          path="${path#"${GITHUB_REPOSITORY}/"}"
+          passed=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${BEFORE}&event=push&status=success&per_page=30" \
+            --jq "[.workflow_runs[] | select(.path == \"${path}\")] | length") || passed=0
+          if [ "${passed:-0}" -ge 1 ] 2>/dev/null; then owed=false; else owed=true; fi
+          echo "owed=${owed}" >> "${GITHUB_OUTPUT}"
+          echo "Tests owed for ${BEFORE}: ${owed}"
 
   checks:
     name: lint, intents, package
@@ -165,13 +216,14 @@ jobs:
   test:
     name: test
     needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.tested != 'true' }}
-    runs-on: ubuntu-latest
+    # `versions` is empty when there was no gate (not a push) or it failed: all of them, then.
+    if: ${{ !cancelled() && needs.gate.outputs.versions != '[]' }}
+    runs-on: ${{ inputs.test-runs-on || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ${{ fromJSON(inputs.python-versions) }}
+        python-version: ${{ fromJSON((github.event_name == 'pull_request' && inputs.pull-request-python-versions != '[]' && inputs.pull-request-python-versions) || needs.gate.outputs.versions || inputs.python-versions) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -182,11 +234,11 @@ jobs:
         uses: thalovant/.github/actions/ci-scope@25df5bbf3d5529468e202049143a50a09ebf995a # main
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         id: python
-        if: steps.scope.outputs.run_tests == 'true'
+        if: steps.scope.outputs.run_tests == 'true' || needs.gate.outputs.owed == 'true'
         with:
           python-version: ${{ matrix.python-version }}
       - name: Cache dependency downloads
-        if: steps.scope.outputs.run_tests == 'true'
+        if: steps.scope.outputs.run_tests == 'true' || needs.gate.outputs.owed == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -194,7 +246,7 @@ jobs:
             ~/.cache/uv
           key: skill-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'setup.py', 'setup.cfg', '**/requirements*.txt', '.github/ci/*.txt', 'uv.lock', '.github/workflows/*.yml') }}
       - name: Install
-        if: steps.scope.outputs.run_tests == 'true'
+        if: steps.scope.outputs.run_tests == 'true' || needs.gate.outputs.owed == 'true'
         env:
           INSTALL: ${{ inputs.install }}
         run: |
@@ -202,7 +254,7 @@ jobs:
           uv venv --python "$(command -v python)" .venv
           eval "uv pip install --python .venv/bin/python ${INSTALL}"
       - name: Test
-        if: steps.scope.outputs.run_tests == 'true'
+        if: steps.scope.outputs.run_tests == 'true' || needs.gate.outputs.owed == 'true'
         env:
           TEST_COMMAND: ${{ inputs.test-command }}
         run: |
